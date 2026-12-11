@@ -78,6 +78,10 @@ describe('validarParecer', () => {
     expect(validar(parecer({ verdict: 'revise', findings: [omissao] }))).toEqual([])
     const falsa = achado('F1', 'x', { evidence: { kind: 'plan_omission', requirement: { sourceId: 'plano', quote: 'não está no plano' }, coverage: 'full_candidate' } })
     expect(validar(parecer({ verdict: 'revise', findings: [falsa] })).join('\n')).toMatch(/dossiê/)
+    // O plano repete a exigência (plano do capítulo e mapa do livro): basta existir no dossiê.
+    const repetida = achado('F1', 'x', { evidence: { kind: 'plan_omission', requirement: { sourceId: 'plano', quote: 'a porta' }, coverage: 'full_candidate' } })
+    const dossieRepetido = 'PLANO: a porta fica aberta no fim.\nMAPA: a porta fica aberta.'
+    expect(validarParecer({ parecer: parecer({ verdict: 'revise', findings: [repetida] }), capitulo: 'P02', candidato: 'x', dossie: dossieRepetido, acumulada: vazio, trechos: [] })).toEqual([])
     const regressao = achado('F2', 'o objeto na mesa', { basis: 'regression', reason: 'r', comparison: [{ quote: 'texto da base' }] })
     expect(validar(parecer({ verdict: 'revise', findings: [regressao] }), { base: 'o texto da base antes da revisão' })).toEqual([])
     expect(validar(parecer({ verdict: 'revise', findings: [regressao] }), { base: 'outra coisa' }).join('\n')).toMatch(/comparison/)

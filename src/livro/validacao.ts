@@ -162,8 +162,10 @@ function validarNucleoParecer(
       else tocaTrecho = ligar(trechos, 'candidateLines', local, achado.id) || tocaTrecho
     }
     if (e.kind === 'plan_omission') {
+      // A citação do plano só prova que a exigência existe: nada se liga a ela por posição. Trecho que o dossiê
+      // repete (o plano do capítulo e o mapa do livro costumam dizer a mesma coisa) basta existir.
       const local = findCitation(dossie, e.requirement.quote)
-      if (!local.ok) erros.push(`Achado ${achado.id}: a citação do plano (requirement.quote) não está no dossiê (${local.error}).`)
+      if (!local.ok && !local.ambiguous) erros.push(`Achado ${achado.id}: a citação do plano (requirement.quote) não está no dossiê (${local.error}).`)
     }
     for (const comparacao of achado.comparison ?? []) {
       const local = findCitation(base ?? '', comparacao.quote, opcoes)
