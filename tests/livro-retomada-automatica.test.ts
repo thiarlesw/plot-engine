@@ -8,7 +8,15 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { prepararTabelaRuns } from '../src/inngest/ciclo-estado'
 import { criarFuncaoLivro, type PayloadLivro } from '../src/inngest/livro'
 import { marcar } from '../src/models/indisponibilidade'
-import { marcarConcluido, marcarFalhou, obterRunLocal, reivindicarExecucao, reservarRun, solicitarPausaLivro } from '../src/inngest/runs'
+import {
+  marcarConcluido,
+  marcarFalhou,
+  obterRunLocal,
+  reivindicarExecucao,
+  reservarRetomada,
+  reservarRun,
+  solicitarPausaLivro,
+} from '../src/inngest/runs'
 import { pastaTemp } from './helpers/tmp'
 
 type Invocacao = { id: string; data: Record<string, any> }
@@ -31,7 +39,12 @@ function handlerDoLivro() {
 }
 
 /** `roteiro[n]` é o que a n-ésima invocação da sub-run faz; passada do fim do roteiro, conclui. */
-async function rodar(sessaoId: string, livro: string, roteiro: Desfecho[]) {
+async function rodar(
+  sessaoId: string,
+  livro: string,
+  roteiro: Desfecho[],
+  aoDormir?: (id: string, sub: string) => Promise<void>,
+) {
   const invocacoes: Invocacao[] = []
   const sonos: string[] = []
   const step = {
@@ -39,6 +52,7 @@ async function rodar(sessaoId: string, livro: string, roteiro: Desfecho[]) {
     sendEvent: async () => ({ ids: [] }),
     sleep: async (id: string) => {
       sonos.push(id)
+      if (aoDormir) await aoDormir(id, invocacoes.at(-1)!.data.sessaoId as string)
     },
     invoke: async (id: string, opts: { data: Record<string, any> }) => {
       const n = invocacoes.length
@@ -188,5 +202,41 @@ describe('retomada automática de sub-run pela esteira do livro', () => {
     expect(erro?.message).toContain('terminou em "falhou"')
     expect(invocacoes).toHaveLength(1)
     expect(sonos).toHaveLength(0)
+  })
+  it('sub-run retomada à mão durante a espera: a esteira espera o fim dela e segue sem invocá-la de novo', async () => {
+    const run = await novaEsteira(livros, 'auto-f')
+    const { retorno, erro, invocacoes, sonos } = await rodar(run.sessaoId, 'auto-f', [{ falhar: FORMATO }], async (id, sub) => {
+      if (id.startsWith(`espera-retomada-${sub}`)) {
+        // POST /plot/runs/<id>/retomar no meio da espera: a sub-run volta a rodar fora da esteira
+        await reservarRetomada(sub)
+        await reivindicarExecucao(sub, 'manual')
+      } else if (id.startsWith('espera-retomada-de-fora')) {
+        await solicitarPausaLivro('auto-f')
+        await marcarConcluido(sub, 'concluido', { resultado: { decisao: 'aceito', avisos: [] } }, 'manual')
+      }
+    })
+    expect(erro).toBeUndefined()
+    expect(retorno).toMatchObject({ estado: 'pausado' })
+    expect(invocacoes).toHaveLength(1)
+    expect(sonos).toHaveLength(2)
+    expect(sonos[1]).toMatch(/^espera-retomada-de-fora-/)
+    const livro = await obterRunLocal(run.sessaoId)
+    expect((livro?.payload as PayloadLivro).capitulosAceitos).toEqual(['P01'])
+  })
+
+  it('sub-run retomada e concluída à mão durante a espera: a esteira lê o desfecho e segue', async () => {
+    const run = await novaEsteira(livros, 'auto-g')
+    const { retorno, erro, invocacoes, sonos } = await rodar(run.sessaoId, 'auto-g', [{ falhar: FORMATO }], async (_id, sub) => {
+      await reservarRetomada(sub)
+      await reivindicarExecucao(sub, 'manual')
+      await solicitarPausaLivro('auto-g')
+      await marcarConcluido(sub, 'concluido', { resultado: { decisao: 'aceito', avisos: [] } }, 'manual')
+    })
+    expect(erro).toBeUndefined()
+    expect(retorno).toMatchObject({ estado: 'pausado' })
+    expect(invocacoes).toHaveLength(1)
+    expect(sonos).toHaveLength(1)
+    const livro = await obterRunLocal(run.sessaoId)
+    expect((livro?.payload as PayloadLivro).capitulosAceitos).toEqual(['P01'])
   })
 })

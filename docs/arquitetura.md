@@ -92,7 +92,9 @@ Três mecanismos distintos, não confundir:
    Na esteira do livro, falha técnica ou de formato de sub-run (não conta
    suspensa, não cancelamento, não 429) ainda ganha retomada automática:
    espera de 2 min e até 2 retomadas por sub-run, registradas em
-   `retomadasAutomaticas`.
+   `retomadasAutomaticas`. Se alguém retoma a sub-run à mão nessa espera,
+   a esteira não a invoca de novo: espera o fim dela (de 10 em 10 min, até
+   12 h) e segue pelo desfecho.
 
 Conta suspensa ou login recusado (401/403 de qualquer CLI) grava uma
 marca em `plot_indisponibilidade` e nenhuma chamada nova abre processo

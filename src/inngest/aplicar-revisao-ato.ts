@@ -5,7 +5,9 @@
 // com a já aceita do capítulo na conferência item a item; se ele falha, fica a do último parecer do auditor, com aviso.
 import { conferirBaseFormal, configBaseFormalDoDossie, idiomaDoDossie, listaDeOcorrencias } from '../livro/base-formal'
 import { acumularContinuidade } from '../livro/continuidade'
-import { type Dossie, gravarParecerAplicacaoAto, lerContinuidade, lerDefinicao, lerTexto, montarDossie, promoverComFatosNovos, promoverCorrecaoDeAto } from '../livro/livro'
+import { clienteDoBanco } from '../banco'
+import { type Dossie, gravarParecerAplicacaoAto, lerAceitos, lerContinuidade, lerDefinicao, lerTexto, montarDossie, promoverComFatosNovos, promoverCorrecaoDeAto } from '../livro/livro'
+import { secaoDeFatosDosTrechos } from '../memoria/ecos'
 import { type Achado, type Parecer, parecerSchema, trechoDoAchado } from '../livro/parecer'
 import type { AchadoDeAto } from '../livro/parecer-de-ato'
 import { pedidoAuditor, pedidoRevisor } from '../livro/pedidos'
@@ -55,6 +57,21 @@ const AVISO_DE_RISCO =
   ' [Achado de risco, não de erro de fato: resolva com a menor edição de prosa neste capítulo que desfaça o problema apontado, ' +
   'sem inventar fato novo. Se a sugestão não for edição de prosa deste capítulo (registrar no plano, mexer em outro capítulo), ' +
   'devolva blocker com o motivo.]'
+
+/**
+ * A frase (ou frases) do capítulo onde o trecho do achado está: é o que a consulta dos fatos de outros capítulos usa. O
+ * parágrafo inteiro dilui a busca; o trecho sozinho é curto demais. Trecho que não se acha no texto vale por si.
+ */
+export function frasesDoTrecho(texto: string, trecho: string): string {
+  const alvo = trecho.trim()
+  const i = alvo ? texto.indexOf(alvo) : -1
+  if (i < 0) return alvo
+  const antes = texto.slice(0, i)
+  const inicio = Math.max(antes.search(/[^.!?…\n]*$/u), 0)
+  const depois = texto.slice(i + alvo.length)
+  const fim = depois.search(/[.!?…\n]/u)
+  return texto.slice(inicio, fim < 0 ? texto.length : i + alvo.length + fim + 1).trim()
+}
 
 function idDoAchado(ato: string, volta: number | string, a: AchadoDeAto): string {
   return `ATO-${ato}-v${volta}-${String(a.indice).padStart(2, '0')}`
@@ -110,7 +127,16 @@ export async function aplicarErrosDeAto(args: {
       const { capitulo: cap } = await lerDefinicao(livro, capitulo)
       const textoOriginal = await lerTexto(livro, cap.outputPath)
       const dossie = await montarDossie(livro, capitulo)
-      await gravarDossieDaRun(chaveDoDossie, { dossie: dossie.texto, aceitos: dossie.aceitos })
+      // O que os outros capítulos já escreveram sobre os trechos que a correção vai mexer, para ela não trocar um fato
+      // estabelecido (o objeto que muda de lugar) por outro inventado. Vai no dossiê do revisor e do auditor.
+      const outros = (await lerAceitos(livro)).filter((a) => a.capitulo !== capitulo)
+      const fatos = await secaoDeFatosDosTrechos(clienteDoBanco(), {
+        livro,
+        outros,
+        trechos: achados.map((a) => ({ titulo: `Trecho "${a.trecho}"`, texto: frasesDoTrecho(textoOriginal, a.trecho) })),
+      })
+      const textoDoDossie = fatos ? `${dossie.texto}\n\n${fatos}` : dossie.texto
+      await gravarDossieDaRun(chaveDoDossie, { dossie: textoDoDossie, aceitos: dossie.aceitos })
       // A continuidade já aceita do capítulo: a reauditoria não pode zerar os fatos ou fios dela (validacao.ts).
       const aceita = (await lerContinuidade(livro)).find((c) => c.chapterId === capitulo)
       return {

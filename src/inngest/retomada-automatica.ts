@@ -17,6 +17,13 @@ export const MAX_RETOMADAS_AUTOMATICAS = (() => {
 /** Espera entre a falha e a retomada, para uma falha transitória (CLI, rede) não se repetir na hora. */
 export const ESPERA_ENTRE_RETOMADAS = '2m'
 
+/**
+ * Sub-run retomada à mão durante a espera da retomada automática: a esteira não a invoca de novo e confere o estado
+ * dela a cada `ESPERA_POR_RETOMADA_DE_FORA`, até `MAX_ESPERAS_POR_RETOMADA_DE_FORA` vezes (12 h, o mesmo prazo do invoke).
+ */
+export const ESPERA_POR_RETOMADA_DE_FORA = '10m'
+export const MAX_ESPERAS_POR_RETOMADA_DE_FORA = 72
+
 export type RetomadaAutomatica = { subrun: string; motivo: string; quando: string }
 
 export type DecisaoDeRetomada = { retomar: true } | { retomar: false; motivo: string }

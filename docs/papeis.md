@@ -96,7 +96,10 @@ dimensão `underdeveloped` impede a aprovação limpa e espera o autor. Ao final
 capítulos devem carregar ou evitar — ela entra no dossiê do escritor.
 
 Com `aplicar: true`, o motor corrige os achados de gravidade `erro`
-capítulo a capítulo (revisor + releitura do `auditor` acima) e roda o
+capítulo a capítulo (revisor + releitura do `auditor` acima), com os
+parágrafos de outros capítulos que já falam do trecho a corrigir no
+dossiê dos dois, para a correção não trocar um fato estabelecido por um
+inventado, e roda o
 portão de novo, com teto de voltas. Depois do Claude aplicar, o **segundo
 leitor** (`agy`, outra família de modelo, só leitura, com as mesmas
 instruções e o mesmo pedido) lê o trecho já corrigido: os achados dele

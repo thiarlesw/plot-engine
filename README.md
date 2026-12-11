@@ -183,7 +183,8 @@ acordar por bobagem e para nunca pagar duas vezes pela mesma chamada.
 - O **primeiro capítulo de cada narrador**, porque ele vira a régua da voz
   dos próximos.
 - Tudo o que é **gosto, rumo ou custo**.
-- No fim, o **`RELATORIO-FINAL.md`**: riscos e escolhas de gosto que as
+- No fim, o **`RELATORIO-FINAL.md`**: cada frase que as revisões mudaram
+  depois do aceite do capítulo, riscos e escolhas de gosto que as
   revisões levantaram, achados opcionais que ficaram em aberto, fatos novos
   para o cânone, avisos de tamanho.
 

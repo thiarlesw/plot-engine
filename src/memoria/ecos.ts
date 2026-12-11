@@ -147,3 +147,65 @@ export async function secaoDeEcos(
   }
   return partes.length ? `# Ecos de capítulos anteriores\n\n${partes.join('\n\n')}` : undefined
 }
+
+/** Quantos parágrafos de outros capítulos cada trecho a corrigir traz. */
+export const FATOS_POR_TRECHO = 3
+
+/**
+ * O que outros capítulos aceitos já escreveram sobre o trecho que uma correção vai mudar (revisão de ato). Diferente dos
+ * ecos do plano, a consulta não exige nome de personagem: o fato que a correção pode contradizer costuma estar num
+ * parágrafo narrado em primeira pessoa, sem o nome do narrador (o objeto que o narrador guardou num lugar num
+ * capítulo e que a correção muda de lugar no seguinte). Vale a raridade das palavras do trecho nos outros capítulos, e
+ * o parágrafo precisa ter ao menos `TERMOS_MINIMOS` delas. Os outros capítulos incluem os de depois: uma correção também
+ * pode contradizer o que vem adiante.
+ */
+export async function secaoDeFatosDosTrechos(
+  banco: Client,
+  params: { livro: string; outros: CapituloParaIndexar[]; trechos: ConsultaDeEco[]; idioma?: string },
+): Promise<string | undefined> {
+  if (!params.outros.length || !params.trechos.length) return undefined
+  const idioma = params.idioma ?? (await canonEIdiomaDoLivro(params.livro)).idioma
+  await sincronizar(banco, params.livro, params.outros)
+  const capitulos = params.outros.map((c) => c.capitulo)
+  const { total, docs } = frequenciaNosAceitos(params.outros)
+  const limiteDeDocs = Math.max(PARAGRAFOS_MINIMOS_DO_LIMITE, Math.ceil(total * FRACAO_MAXIMA_DE_PARAGRAFOS))
+  const vistos = new Set<string>()
+  const consultados = new Set<string>()
+  const partes: string[] = []
+  for (const item of params.trechos) {
+    const chave = chaveDoTrecho(item.texto)
+    if (consultados.has(chave)) continue
+    consultados.add(chave)
+    const { termos } = termosDaConsulta(item.texto, { nomes: [], idioma })
+    const raros = termos
+      .filter((t) => (docs.get(t) ?? 0) > 0 && docs.get(t)! <= limiteDeDocs)
+      .map((t, i) => ({ t, i }))
+      .sort((a, b) => docs.get(a.t)! - docs.get(b.t)! || a.i - b.i)
+      .slice(0, TERMOS_POR_CONSULTA)
+      .map((x) => x.t)
+    if (raros.length < TERMOS_MINIMOS) continue
+    const consulta = raros.map((t) => `"${t}"`).join(' OR ')
+    const comuns = (e: Eco) => {
+      const presentes = new Set(palavrasDe(e.texto))
+      return raros.filter((t) => presentes.has(t)).length
+    }
+    const achados = (await buscar(banco, { livro: params.livro, capitulos, consulta, limite: CANDIDATOS + vistos.size }))
+      .filter((e) => !vistos.has(`${e.capitulo}#${e.paragrafo}`))
+      .map((e) => ({ e, n: comuns(e) }))
+      .filter((x) => x.n >= TERMOS_MINIMOS)
+      // Mais palavras raras em comum primeiro; o bm25 da busca desempata (sort é estável).
+      .sort((a, b) => b.n - a.n)
+      .slice(0, FATOS_POR_TRECHO)
+      .map((x) => x.e)
+    if (!achados.length) continue
+    for (const e of achados) vistos.add(`${e.capitulo}#${e.paragrafo}`)
+    partes.push(`## ${item.titulo}\n\n${achados.map((e) => `- Capítulo ${e.capitulo}, parágrafo ${e.paragrafo}: ${e.texto.replace(/\s*\n\s*/g, ' ')}`).join('\n')}`)
+  }
+  return partes.length ? `${TITULO_FATOS_DOS_TRECHOS}\n\n${TEXTO_FATOS_DOS_TRECHOS}\n\n${partes.join('\n\n')}` : undefined
+}
+
+export const TITULO_FATOS_DOS_TRECHOS = '# O que outros capítulos já escreveram sobre os trechos a corrigir'
+const TEXTO_FATOS_DOS_TRECHOS =
+  'Parágrafos de outros capítulos aceitos que falam do mesmo objeto, lugar ou gesto de cada trecho que esta revisão vai mexer. ' +
+  'A correção não pode contradizê-los: o objeto fica onde outro capítulo o pôs, o gesto é o que outro capítulo contou. ' +
+  'Se a sugestão do parecer só se cumpre inventando um fato que diverge daqui, corte o detalhe em vez de trocá-lo por outro.'

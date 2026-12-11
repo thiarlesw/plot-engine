@@ -479,7 +479,7 @@ function ultimasPalavras(texto: string, quantas: number): string {
  * livro que já tem capítulos aceitos; `continuidade.json` não serve de critério porque um livro assim não o tem, e
  * a entrada dele pode sobrar de um manuscrito que saiu do livro. Devolve os aceitos com o texto, em ordem.
  */
-async function lerAceitos(livro: string) {
+export async function lerAceitos(livro: string) {
   const { capitulos } = await lerLivro(livro)
   const aceitos: { capitulo: string; ordem: number; pov?: string; texto: string }[] = []
   for (const c of capitulos) {
@@ -1009,6 +1009,20 @@ export async function ehRepositorioGit(livro: string): Promise<boolean> {
     return (await realpath(raiz)) === (await realpath(pastaDoLivro(livro)))
   } catch {
     return false
+  }
+}
+
+/**
+ * O texto do capítulo como foi aceito: o arquivo no commit "Aceita o capítulo <id>:" mais recente. Sem esse commit (livro
+ * sem git, capítulo aceito por fora), `undefined`. O fechamento compara com ele o que as revisões de ato mudaram.
+ */
+export async function textoNoAceite(livro: string, capitulo: string, outputPath: string): Promise<string | undefined> {
+  try {
+    const hash = await git(livro, ['log', '-1', '--format=%H', '-F', `--grep=Aceita o capítulo ${capitulo}:`])
+    if (!hash) return undefined
+    return await git(livro, ['show', `${hash}:${outputPath}`])
+  } catch {
+    return undefined
   }
 }
 

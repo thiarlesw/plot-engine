@@ -12,6 +12,7 @@ import {
   lerLivro,
   lerTexto,
   marcaDeAtoRevisado,
+  textoNoAceite,
 } from './livro'
 import { dimensoesSubdesenvolvidas, extrairAchadosDeAto, resumirAchadosNaoAplicados, type AchadoDeAto } from './parecer-de-ato'
 import { contarPalavras } from './revisao'
@@ -80,6 +81,59 @@ export type ResultadoFechamento = {
 
 const AVISO_EXTENSAO_RE = /extens[aã]o|palavras|m[ií]nimo|m[aá]ximo|faixa|encolheu/i
 const AVISO_OPCIONAL_RE = /opcionais-em-aberto\.md|achado\(s\) opcional\(is\)/i
+
+export type MudancaDeRevisao = { antes: string; depois: string }
+
+const paragrafos = (texto: string) => texto.split(/\n[ \t]*\n/).map((p) => p.trim()).filter(Boolean)
+const frases = (paragrafo: string) => paragrafo.split(/(?<=[.!?…])\s+/u)
+
+/** Tira do par as frases iguais do começo e do fim: sobra só o que mudou, com a frase inteira. */
+function estreitar(antes: string, depois: string): MudancaDeRevisao {
+  const a = frases(antes)
+  const d = frases(depois)
+  let i = 0
+  while (i < a.length && i < d.length && a[i] === d[i]) i++
+  let j = 0
+  while (j < a.length - i && j < d.length - i && a[a.length - 1 - j] === d[d.length - 1 - j]) j++
+  return { antes: a.slice(i, a.length - j).join(' '), depois: d.slice(i, d.length - j).join(' ') }
+}
+
+/**
+ * O que mudou entre o texto aceito de um capítulo e o texto final, parágrafo por parágrafo (maior subsequência comum),
+ * reduzido às frases que mudaram. Parágrafo cortado vem com `depois` vazio; acrescentado, com `antes` vazio.
+ */
+export function mudancasDeRevisao(aceito: string, final: string): MudancaDeRevisao[] {
+  const a = paragrafos(aceito)
+  const b = paragrafos(final)
+  const lcs = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0))
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) lcs[i]![j] = a[i] === b[j] ? lcs[i + 1]![j + 1]! + 1 : Math.max(lcs[i + 1]![j]!, lcs[i]![j + 1]!)
+  }
+  const mudancas: MudancaDeRevisao[] = []
+  let saiu: string[] = []
+  let entrou: string[] = []
+  const fechar = () => {
+    const n = Math.max(saiu.length, entrou.length)
+    for (let k = 0; k < n; k++) mudancas.push(estreitar(saiu[k] ?? '', entrou[k] ?? ''))
+    saiu = []
+    entrou = []
+  }
+  let i = 0
+  let j = 0
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) {
+      fechar()
+      i++
+      j++
+    } else if (j >= b.length || (i < a.length && lcs[i + 1]![j]! >= lcs[i]![j + 1]!)) {
+      saiu.push(a[i++]!)
+    } else {
+      entrou.push(b[j++]!)
+    }
+  }
+  fechar()
+  return mudancas
+}
 
 function rotuloSituacao(status: StatusExtensaoCapitulo): string {
   if (status === 'abaixo_do_minimo') return 'abaixo do mínimo'
@@ -200,6 +254,7 @@ function montarRelatorioFinal(args: {
   avisosExtensao: readonly string[]
   dimensoesSubdesenvolvidas: readonly DimensaoSubdesenvolvidaDoLivro[]
   outrosAvisos: readonly string[]
+  mudancasDeRevisao: ReadonlyArray<{ capitulo: string; mudancas: MudancaDeRevisao[] }>
 }): string {
   const totalPalavras = args.capitulos.reduce((soma, c) => soma + c.palavras, 0)
   const compromissosPendentes = args.continuidade.commitments.filter((c) => c.status === 'open' || c.status === 'moved')
@@ -215,6 +270,7 @@ function montarRelatorioFinal(args: {
     `- **Capítulos compilados:** ${args.capitulos.length}`,
     `- **Total de palavras:** ${totalPalavras}`,
     `- **Revisões concluídas:** ${args.atosRevisados.length ? args.atosRevisados.join(', ') : 'nenhuma'}`,
+    `- **Capítulos que as revisões mudaram depois do aceite:** ${args.mudancasDeRevisao.length}`,
     `- **Riscos e gostos em aberto:** ${args.riscosEGostos.length}`,
     `- **Capítulos com opcionais em aberto:** ${args.opcionais.length}`,
     `- **Capítulos com fatos novos fora do CANON:** ${args.fatosNovos.length}`,
@@ -254,6 +310,27 @@ function montarRelatorioFinal(args: {
     for (const c of compromissosPendentes) {
       linhas.push(`- **${c.id}** (${c.status}, ${c.chapterId}): ${c.quem} — ${c.oque} (${c.quando}, ${c.onde})`)
     }
+  }
+
+  linhas.push('', '## O que as revisões mudaram no texto aceito', '')
+  if (!args.mudancasDeRevisao.length) {
+    linhas.push('As revisões de ato e do livro não mudaram nenhum capítulo depois do aceite.')
+  } else {
+    linhas.push(
+      'Cada frase que uma revisão de ato ou do livro trocou, cortou ou acrescentou depois do aceite do capítulo. A revisão lê o ' +
+        'ato, não o livro inteiro: confira se a troca não contradiz outro capítulo e se não explica o que a cena deixava implícito.',
+      '',
+    )
+    for (const { capitulo, mudancas } of args.mudancasDeRevisao) {
+      linhas.push(`### ${capitulo}`, '')
+      for (const m of mudancas) {
+        if (!m.depois) linhas.push(`- **Cortado:** "${m.antes}"`)
+        else if (!m.antes) linhas.push(`- **Acrescentado:** "${m.depois}"`)
+        else linhas.push(`- **Antes:** "${m.antes}"`, `  **Depois:** "${m.depois}"`)
+      }
+      linhas.push('')
+    }
+    if (linhas[linhas.length - 1] === '') linhas.pop()
   }
 
   linhas.push('', '## Riscos e gostos das revisões de ato e do livro', '')
@@ -466,7 +543,16 @@ export async function fecharLivro(livro: string, opcoes: OpcoesFechamento = {}):
     if (!outrosAvisos.includes(aviso)) outrosAvisos.push(aviso)
   }
 
+  const mudancas: Array<{ capitulo: string; mudancas: MudancaDeRevisao[] }> = []
+  for (const cap of textosLidos) {
+    const aceito = await textoNoAceite(livro, cap.id, cap.outputPath)
+    if (aceito === undefined) continue
+    const lista = mudancasDeRevisao(aceito, cap.texto)
+    if (lista.length) mudancas.push({ capitulo: cap.id, mudancas: lista })
+  }
+
   const relatorioFinal = montarRelatorioFinal({
+    mudancasDeRevisao: mudancas,
     livro,
     capitulos: capitulosCompilados,
     atosRevisados,

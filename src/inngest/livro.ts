@@ -8,7 +8,13 @@ import { capitulosDoAto, existe, lerLivro, marcaDeAtoRevisado, revisoesPendentes
 import type { AchadoDeAto } from '../livro/parecer-de-ato'
 import { eventoExecutarCapitulo, type ResultadoDoCapitulo } from './capitulo'
 import { eventoAvancarLivro, eventoCancelarLivro } from './eventos-livro'
-import { decidirRetomadaAutomatica, ESPERA_ENTRE_RETOMADAS, type RetomadaAutomatica } from './retomada-automatica'
+import {
+  decidirRetomadaAutomatica,
+  ESPERA_ENTRE_RETOMADAS,
+  ESPERA_POR_RETOMADA_DE_FORA,
+  MAX_ESPERAS_POR_RETOMADA_DE_FORA,
+  type RetomadaAutomatica,
+} from './retomada-automatica'
 import { eventoExecutarRevisaoDeAto, type ResultadoRevisaoDeAto, TETO_VOLTAS_PORTAO_FINAL } from './revisao-de-ato'
 import {
   ExecucaoInterrompidaError,
@@ -21,6 +27,7 @@ import {
   obterRunLocal,
   registrarEventoEnviado,
   reivindicarExecucaoLivro,
+  RetomadaRecusadaError,
   reservarRetomada,
   reservarRun,
   salvarCheckpoint,
@@ -736,11 +743,16 @@ export function criarFuncaoLivro(inngest: { createFunction: (...args: any[]) => 
         // mesma reserva de POST /plot/runs/<id>/retomar) e a invoca de novo: `retomada` conta as feitas nesta sub-run e entra
         // nos ids dos steps, que precisam ser novos para o Inngest não devolver o resultado antigo.
         let retomada = 0
+        // `semInvocar`: a sub-run foi retomada por fora (POST /plot/runs/<id>/retomar) durante a espera da retomada
+        // automática; a esteira não a invoca de novo, só lê o desfecho dela.
+        let semInvocar = false
         for (;;) {
           const sufixo = retomada === 0 ? '' : `-r${retomada}`
           const dadosDeRetomada = retomada === 0 ? {} : { origem: 'retomar' as const }
           let erroInvocacao: string | undefined
-          if (acao.tipo === 'capitulo') {
+          if (semInvocar) {
+            // nada a invocar: segue para processarSubrun
+          } else if (acao.tipo === 'capitulo') {
             let parte = 0
             for (;;) {
               let retornoInvoke: unknown
@@ -794,12 +806,50 @@ export function criarFuncaoLivro(inngest: { createFunction: (...args: any[]) => 
             }
           }
 
-          const desfecho = await processarSubrun(`processar-subrun-${acao.subSessaoId}${sufixo}`, acao.subSessaoId, payload, erroInvocacao, true)
+          const desfecho = await processarSubrun(
+            `processar-subrun-${acao.subSessaoId}${sufixo}${semInvocar ? '-de-fora' : ''}`,
+            acao.subSessaoId,
+            payload,
+            erroInvocacao,
+            true,
+          )
+          semInvocar = false
           if (desfecho.acao === 'retomar') {
             retomada++
             payload = desfecho.payload
             await step.sleep?.(`espera-retomada-${acao.subSessaoId}-${retomada}`, ESPERA_ENTRE_RETOMADAS)
-            await step.run(`retomar-subrun-${acao.subSessaoId}-${retomada}`, () => reservarRetomada(desfecho.subSessaoId))
+            // A reserva pode ser recusada porque alguém retomou a sub-run à mão durante a espera. Em execução, a esteira
+            // espera o fim dela; já terminada (concluída, esperando o autor, falhou de novo), lê o desfecho sem invocar.
+            let esperas = 0
+            let reservou = false
+            for (;;) {
+              const tentativa = await step.run(
+                `retomar-subrun-${acao.subSessaoId}-${retomada}${esperas === 0 ? '' : `-e${esperas}`}`,
+                async () => {
+                  try {
+                    await reservarRetomada(desfecho.subSessaoId)
+                    return { reservou: true as const }
+                  } catch (erro) {
+                    if (!(erro instanceof RetomadaRecusadaError)) throw erro
+                    const sub = await obterRunLocal(desfecho.subSessaoId)
+                    return { reservou: false as const, estado: sub?.estado ?? 'ausente' }
+                  }
+                },
+              )
+              if (tentativa.reservou) {
+                reservou = true
+                break
+              }
+              if (tentativa.estado !== 'reservada' && tentativa.estado !== 'em_execucao') break
+              esperas++
+              if (esperas > MAX_ESPERAS_POR_RETOMADA_DE_FORA) {
+                throw new Error(
+                  `Sub-run ${desfecho.subSessaoId} retomada por fora segue em "${tentativa.estado}" depois de ${MAX_ESPERAS_POR_RETOMADA_DE_FORA} esperas de ${ESPERA_POR_RETOMADA_DE_FORA}.`,
+                )
+              }
+              await step.sleep?.(`espera-retomada-de-fora-${acao.subSessaoId}-${retomada}-${esperas}`, ESPERA_POR_RETOMADA_DE_FORA)
+            }
+            if (!reservou) semInvocar = true
             continue
           }
           if (desfecho.acao === 'aguardar') {
