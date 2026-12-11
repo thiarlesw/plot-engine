@@ -147,6 +147,10 @@ export class CliCallError extends Error {
   readonly responseBody?: string
   readonly isRetryable: boolean
   readonly data?: unknown
+  /** Até 2000 caracteres do stdout e do stderr da chamada que falhou, para diagnóstico (preenchido por `invoke`). */
+  bruto?: { stdout: string; stderr: string }
+  /** Stdout e stderr da chamada (até 20000 caracteres cada), para o leitor do horário da cota achar o texto além do `bruto`. */
+  saidaCompleta?: { stdout: string; stderr: string }
 
   constructor(opcoes: CliCallErrorOptions) {
     super(opcoes.message)
@@ -261,7 +265,7 @@ function statusEstruturado(value: unknown): 401 | 403 | 429 | undefined {
 const TEXTO_DE_CONTA =
   /\b(?:account_on_hold|authentication_failed|oauth_org_not_allowed|authentication required|not logged in|login required|not authenticated|invalid api key|unauthorized)\b/
 const TEXTO_DE_COTA =
-  /\b(?:insufficient_quota|usage limit|session limit|weekly limit|rate limit|too many requests|credits ran out|limit reached|resource exhausted|quota (?:exceeded|reached))\b|\b(?:status|code|http|error)[^\n\w]{0,3}429\b|\b429\s+(?:too many requests|rate limit|quota)/
+  /\bhit your (?:[\w-]+ ){0,3}limit\b|\b(?:insufficient_quota|usage limit|session limit|weekly limit|rate limit|too many requests|credits ran out|limit reached|resource exhausted|quota (?:exceeded|reached))\b|\b(?:status|code|http|error)[^\n\w]{0,3}429\b|\b429\s+(?:too many requests|rate limit|quota)/
 
 export function statusPorTexto(texto: string): 401 | 403 | 429 | undefined {
   const t = texto.toLowerCase()
@@ -299,14 +303,16 @@ function throwClassified(cli: CliName, value: unknown, porTexto = false, mensage
  * esconder o erro de cota ou de conta que a CLI devolveu no stdout. Sem campo que decida, o último recurso é o texto do
  * stdout e do stderr juntos.
  */
-function failedExit(cli: CliName, result: ChildResult, estruturado: (stdout: string) => unknown): never {
+function failedExit(cli: CliName, result: ChildResult, estruturado: (stdout: string) => unknown, legivel?: (envelope: unknown) => string): never {
   const envelope = estruturado(result.stdout)
+  // A mensagem do erro é o texto da CLI, não o envelope serializado: o motivo gravado e o leitor do horário da cota dependem dela.
+  const mensagemDoEnvelope = envelope !== undefined && legivel ? legivel(envelope) : undefined
   if (envelope !== undefined) {
-    const erro = classify(cli, envelope)
+    const erro = classify(cli, envelope, false, mensagemDoEnvelope)
     if (erro) throw erro
   }
-  const texto = [result.stdout.trim(), result.stderr.trim()].filter(Boolean).join('\n')
-  throwClassified(cli, texto || `${cli} terminou com código ${result.code}`, true)
+  const texto = [mensagemDoEnvelope ?? result.stdout.trim(), result.stderr.trim()].filter(Boolean).join('\n')
+  throwClassified(cli, envelope ?? texto, true, texto || `${cli} terminou com código ${result.code}`)
 }
 
 // Chamada de processo filho para as CLIs de assinatura (`claude` e `agy`).
@@ -406,9 +412,43 @@ function runChild(
   })
 }
 
-/** O que o envelope de erro do claude diz: `error` (código curto, como `rate_limit`) e `result` (a mensagem) juntos. */
-function claudeErrorMessage(payload: RecordValue): string {
-  const partes = [property(payload, 'error'), property(payload, 'result')].filter((parte): parte is string => typeof parte === 'string' && parte !== '')
+/** Todo texto de um valor JSON: folhas string em qualquer profundidade; string que é JSON serializado também é aberta. */
+export function textosDe(valor: unknown, saida: string[] = [], fundo = 0): string[] {
+  if (fundo > 8) return saida
+  if (typeof valor === 'string') {
+    saida.push(valor)
+    const t = valor.trim()
+    if (t.startsWith('{') || t.startsWith('[')) {
+      try {
+        textosDe(JSON.parse(t), saida, fundo + 1)
+      } catch {}
+    }
+  } else if (Array.isArray(valor)) {
+    for (const item of valor) textosDe(item, saida, fundo + 1)
+  } else if (valor !== null && typeof valor === 'object') {
+    for (const item of Object.values(valor)) textosDe(item, saida, fundo + 1)
+  }
+  return saida
+}
+
+const CAMPOS_DE_MENSAGEM = ['error', 'result', 'errors', 'message', 'error_message', 'errorMessage']
+
+/** Os textos de um campo de mensagem: string, lista, ou objeto com `message`/`error`/`result` aninhado. */
+function textosDoCampo(valor: unknown, fundo = 0): string[] {
+  if (fundo > 4) return []
+  if (typeof valor === 'string') return valor.trim() ? [valor] : []
+  if (Array.isArray(valor)) return valor.flatMap((item) => textosDoCampo(item, fundo + 1))
+  const registro = asRecord(valor)
+  return registro ? CAMPOS_DE_MENSAGEM.flatMap((campo) => textosDoCampo(registro[campo], fundo + 1)) : []
+}
+
+/**
+ * O que o envelope de erro do claude diz, em texto legível: `error` (código curto, como `rate_limit`), `result` (a
+ * mensagem, como `You've hit your 5-hour limit · resets 2:50am (...)`), `errors` e `message`, inclusive aninhados.
+ * Só se não houver nenhum texto cai para o envelope serializado.
+ */
+export function claudeErrorMessage(payload: unknown): string {
+  const partes = textosDoCampo(payload)
   return partes.length ? [...new Set(partes)].join(': ') : mensagemDe(payload)
 }
 
@@ -480,7 +520,7 @@ function parseClaude(cli: CliName, result: ChildResult, modelo: string): Respost
       payload = undefined
     }
     if (payload) throwRefusalIfPresent(cli, [payload], claudeErrorMessage(payload))
-    failedExit(cli, result, claudeEnvelopeError)
+    failedExit(cli, result, claudeEnvelopeError, claudeErrorMessage)
   }
   let payload: RecordValue | undefined
   try {
@@ -512,7 +552,7 @@ function parseClaudeStream(result: ChildResult, modelo: string): RespostaDaCli {
     } catch {}
   }
   const resultado = [...eventos].reverse().find((e) => property(e, 'type') === 'result')
-  if (!resultado) failedExit('claude', result, claudeEnvelopeError)
+  if (!resultado) failedExit('claude', result, claudeEnvelopeError, claudeErrorMessage)
   if (result.code !== 0 || property(resultado, 'is_error') === true) {
     // O evento `rate_limit_event` (visto nas transcrições do Claude Code, não confirmado no stdout daqui) traz `resetsAt`:
     // se vier, acompanha o resultado para a espera de cota (inngest/reinicio-da-cota.ts). Opcional: sem ele, vale o texto.
@@ -766,11 +806,20 @@ async function invoke(
     const promptFinal = !options.systemPromptFlag && systemPrompt ? `${systemPrompt}\n\n${prompt}` : prompt
     const input = options.encodeInput ? options.encodeInput(promptFinal) : promptFinal
     const result = await runChild(options.command, args, input, { cwd, signal, env: childEnvironment(options.cli) })
-    return options.cli === 'claude'
-      ? agente
-        ? parseClaudeStream(result, options.modelId)
-        : parseClaude(options.cli, result, options.modelId)
-      : parseAgy(options.cli, result, options.modelId)
+    try {
+      return options.cli === 'claude'
+        ? agente
+          ? parseClaudeStream(result, options.modelId)
+          : parseClaude(options.cli, result, options.modelId)
+        : parseAgy(options.cli, result, options.modelId)
+    } catch (erro) {
+      // Cota: guarda o começo do stdout e do stderr da chamada, para diagnosticar o próximo caso (cota_info.bruto).
+      if (CliCallError.isInstance(erro) && erro.statusCode === 429 && !erro.bruto) {
+        erro.bruto = { stdout: result.stdout.slice(0, 2000), stderr: result.stderr.slice(0, 2000) }
+        erro.saidaCompleta = { stdout: result.stdout.slice(0, 20_000), stderr: result.stderr.slice(0, 20_000) }
+      }
+      throw erro
+    }
   } catch (erro) {
     // Conta recusada nesta chamada: a marca vai para o banco antes de o erro seguir (indisponibilidade.ts).
     if (!options.semMarcaDeConta && CliCallError.isInstance(erro) && (erro.statusCode === 401 || erro.statusCode === 403)) {

@@ -16,13 +16,24 @@
 // (15 min), dobra a cada tentativa até PLOT_COTA_ESPERA_MAXIMA_MS (2 h). Das duas formas a espera conta como uma
 // tentativa, e a run desiste depois de PLOT_COTA_TENTATIVAS esperas (24). Ao desistir, a run falha como antes e fica
 // retomável.
-import { CliCallError } from '../models/cli-model'
+import { CliCallError, claudeErrorMessage, textosDe } from '../models/cli-model'
 import { prepararTabelaRuns } from './ciclo-estado'
 import { MARGEM_DA_COTA_MS, reinicioDaCota, resetsAtDoJson } from './reinicio-da-cota'
 
 export const MARCA_COTA = '__plotCotaEsgotada'
 
-export type SinalDeCota = { [MARCA_COTA]: true; cli: string; motivo: string; /** `resetsAt` do envelope, em ms de epoch. */ resetsAt?: number }
+export type BrutoDaCota = { stdout: string; stderr: string }
+
+export type SinalDeCota = {
+  [MARCA_COTA]: true
+  cli: string
+  motivo: string
+  /** `resetsAt` do envelope, em ms de epoch. */
+  resetsAt?: number
+  /** Todo o texto que a CLI devolveu (envelope inteiro, stdout e stderr), para o leitor do horário. */
+  textoDoHorario?: string
+  bruto?: BrutoDaCota
+}
 
 export type AguardandoCota = {
   cli: string
@@ -32,6 +43,8 @@ export type AguardandoCota = {
   desde: string
   /** De onde veio `ate`: horário informado pela CLI, ou o backoff. */
   origem?: 'resetsAt' | 'texto' | 'backoff'
+  /** Até 2000 caracteres do stdout e do stderr da chamada que deu 429, para diagnóstico. */
+  bruto?: BrutoDaCota
 }
 
 export type StepComEspera = {
@@ -63,8 +76,41 @@ export function tentativasDeCota(): number {
 export function sinalDeCota(erro: unknown): SinalDeCota | undefined {
   if (!CliCallError.isInstance(erro) || erro.statusCode !== 429) return undefined
   const cli = erro.url.startsWith('cli://') ? erro.url.slice('cli://'.length) : erro.url
-  const resetsAt = resetsAtDoJson(erro.data)
-  return { [MARCA_COTA]: true, cli, motivo: erro.message.slice(0, 500), ...(resetsAt === undefined ? {} : { resetsAt }) }
+  const bruto = erro.bruto
+  const completa = erro.saidaCompleta ?? bruto
+  const resetsAt = resetsAtDoJson(erro.data) ?? resetsAtDoStdout(completa?.stdout)
+  // O motivo é o texto legível da CLI. Se a mensagem ainda for um JSON (envelope serializado), vale o texto dos campos.
+  const legivel = /^\s*[{[]/.test(erro.message) ? claudeErrorMessage(parseOuUndefined(erro.message) ?? erro.data) : erro.message
+  const motivo = (/^\s*[{[]/.test(legivel) ? (textosDe(erro.data).find((t) => /\b(?:limit|resets?|quota)\b/i.test(t)) ?? legivel) : legivel).slice(0, 500)
+  // Para o horário, procura em tudo: mensagem, todos os campos de texto do envelope e o stdout/stderr bruto.
+  const textoDoHorario = [erro.message, ...textosDe(erro.data), ...(completa ? [completa.stdout, completa.stderr, ...textosDe(completa.stdout)] : [])].join('\n').slice(0, 20_000)
+  return {
+    [MARCA_COTA]: true,
+    cli,
+    motivo,
+    textoDoHorario,
+    ...(resetsAt === undefined ? {} : { resetsAt }),
+    ...(bruto ? { bruto: { stdout: bruto.stdout.slice(0, 2000), stderr: bruto.stderr.slice(0, 2000) } } : {}),
+  }
+}
+
+function parseOuUndefined(texto: string): unknown {
+  try {
+    return JSON.parse(texto)
+  } catch {
+    return undefined
+  }
+}
+
+/** `resetsAt` no stdout bruto: um envelope JSON ou eventos stream-json, um por linha. */
+function resetsAtDoStdout(stdout: string | undefined): number | undefined {
+  if (!stdout) return undefined
+  for (const trecho of [stdout, ...stdout.split(/\r?\n/)]) {
+    const valor = parseOuUndefined(trecho)
+    const achado = valor === undefined ? undefined : resetsAtDoJson(valor)
+    if (achado !== undefined) return achado
+  }
+  return undefined
 }
 
 function ehSinal(valor: unknown): valor is SinalDeCota {
@@ -128,7 +174,7 @@ export async function passoPago<T>(args: {
     contarPasso?.()
     const ate = await step.run(`${stepId}:cota-t${proxima}:marcar`, async () => {
       const agora = new Date()
-      const reinicio = reinicioDaCota({ resetsAt: resultado.resetsAt, texto: resultado.motivo }, agora)
+      const reinicio = reinicioDaCota({ resetsAt: resultado.resetsAt, texto: resultado.textoDoHorario ?? resultado.motivo }, agora)
       const espera: AguardandoCota = {
         cli: resultado.cli,
         motivo: resultado.motivo,
@@ -136,6 +182,7 @@ export async function passoPago<T>(args: {
         tentativa: proxima,
         desde: agora.toISOString(),
         origem: reinicio?.origem ?? 'backoff',
+        ...(resultado.bruto ? { bruto: resultado.bruto } : {}),
       }
       await registrarEsperaDeCota(sessaoId, espera)
       return espera.ate
