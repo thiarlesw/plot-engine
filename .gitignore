@@ -1,0 +1,15 @@
+node_modules/
+dist/
+dist-*/
+.dados/
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+!.env.example
+coverage/
+*.log
+
+reports/
+research_notes/

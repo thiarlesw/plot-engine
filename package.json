@@ -1,0 +1,31 @@
+{
+  "name": "plot-engine",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Motor que escreve livros capítulo a capítulo com CLIs de assinatura (Claude e agy), Inngest local e SQLite",
+  "scripts": {
+    "build": "node scripts/build-inngest.mjs",
+    "start": "node dist/main.js",
+    "inngest": "inngest-cli start --host 127.0.0.1 --port 8288",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:unit": "vitest run --exclude \"**/inngest/**\""
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "devDependencies": {
+    "@inngest/test": "1.0.0",
+    "@types/node": "22.20.7",
+    "inngest-cli": "1.53.0",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.11",
+    "@libsql/client": "0.18.0",
+    "hono": "4.13.23",
+    "inngest": "4.27.0",
+    "zod": "4.6.7"
+  }
+}

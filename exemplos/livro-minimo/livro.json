@@ -1,0 +1,39 @@
+{
+  "language": "pt-BR",
+  "voice": [{ "path": "VOZ.md" }],
+  "planning": [{ "path": "planejamento/CONCEPCAO.md" }],
+  "chapters": [
+    {
+      "id": "P01",
+      "order": 1,
+      "title": "A caixa do fundo",
+      "pov": "Nina",
+      "wordRange": { "min": 300, "max": 600 },
+      "intimate": false,
+      "plan": [
+        { "path": "planejamento/MAPA.md", "section": "### Capítulo 01 (P01)" }
+      ],
+      "voiceRefs": [{ "path": "VOZ.md" }],
+      "outputPath": "manuscrito/P01.md"
+    },
+    {
+      "id": "P02",
+      "order": 2,
+      "title": "O comprador das seis",
+      "pov": "Nina",
+      "wordRange": { "min": 300, "max": 600 },
+      "intimate": false,
+      "plan": [
+        { "path": "planejamento/MAPA.md", "section": "### Capítulo 02 (P02)" }
+      ],
+      "voiceRefs": [{ "path": "VOZ.md" }],
+      "outputPath": "manuscrito/P02.md"
+    }
+  ],
+  "atos": [{ "id": "parte-1", "titulo": "A livraria", "ultimoCapitulo": "P02" }],
+  "pessoas": [
+    { "id": "nina", "nome": "Nina", "apelidos": [] },
+    { "id": "dora", "nome": "Dora", "apelidos": [] },
+    { "id": "caio", "nome": "Caio", "apelidos": [] }
+  ]
+}

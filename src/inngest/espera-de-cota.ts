@@ -1,0 +1,146 @@
+// Cota esgotada (HTTP 429) dentro da run, com o mecanismo nativo do Inngest (REVISAO-INNGEST.md, item 3).
+//
+// O step pago captura o 429 e devolve um sinal em vez de lançar; fora do step, a run grava até quando espera e dorme
+// com `step.sleepUntil`, que "do not use a slot while they wait" (flow-control/concurrency), e repete a chamada num step
+// de id novo. Nada aqui é vigia próprio: o relógio é o do Inngest, e o SQLite só guarda o que o painel do motor mostra
+// (`plot_runs.cota_ate`/`cota_info`). Por que não `RetryAfterError`: as tentativas por step existem só para o desligamento
+// do motor (inngest/repeticao.ts); todo outro erro de step é definitivo, para ninguém repetir às cegas uma chamada paga.
+// O sleep também não gasta tentativa nem ocupa vaga.
+//
+// 401/403 não passam por aqui: a CLI marca a conta em `plot_indisponibilidade` (models/indisponibilidade.ts) e o erro
+// segue, porque conta recusada não se resolve com o tempo. Só o 429 espera.
+//
+// Prazo: quando a CLI informa a hora em que a cota volta (`resetsAt` no envelope, se vier, ou o texto `resets 6:50am
+// (America/Sao_Paulo)`; inngest/reinicio-da-cota.ts), a run dorme até lá mais 2 minutos. Sem horário reconhecível (ou
+// no passado, ou a mais de 8 dias), a espera é progressiva e configurável: começa em PLOT_COTA_ESPERA_INICIAL_MS
+// (15 min), dobra a cada tentativa até PLOT_COTA_ESPERA_MAXIMA_MS (2 h). Das duas formas a espera conta como uma
+// tentativa, e a run desiste depois de PLOT_COTA_TENTATIVAS esperas (24). Ao desistir, a run falha como antes e fica
+// retomável.
+import { CliCallError } from '../models/cli-model'
+import { prepararTabelaRuns } from './ciclo-estado'
+import { MARGEM_DA_COTA_MS, reinicioDaCota, resetsAtDoJson } from './reinicio-da-cota'
+
+export const MARCA_COTA = '__plotCotaEsgotada'
+
+export type SinalDeCota = { [MARCA_COTA]: true; cli: string; motivo: string; /** `resetsAt` do envelope, em ms de epoch. */ resetsAt?: number }
+
+export type AguardandoCota = {
+  cli: string
+  motivo: string
+  ate: string
+  tentativa: number
+  desde: string
+  /** De onde veio `ate`: horário informado pela CLI, ou o backoff. */
+  origem?: 'resetsAt' | 'texto' | 'backoff'
+}
+
+export type StepComEspera = {
+  run: <T>(id: string, fn: () => Promise<T> | T) => Promise<T>
+  sleepUntil: (id: string, time: Date | string) => Promise<unknown>
+}
+
+const ESPERA_INICIAL_PADRAO_MS = 15 * 60_000
+const ESPERA_MAXIMA_PADRAO_MS = 2 * 60 * 60_000
+const TENTATIVAS_PADRAO = 24
+
+function numeroDoAmbiente(nome: string, padrao: number): number {
+  const valor = Number(process.env[nome])
+  return Number.isFinite(valor) && valor > 0 ? valor : padrao
+}
+
+/** Quanto esperar antes da tentativa `n` (1, 2, 3...): dobra a cada vez, até o teto. */
+export function esperaDeCotaMs(n: number): number {
+  const inicial = numeroDoAmbiente('PLOT_COTA_ESPERA_INICIAL_MS', ESPERA_INICIAL_PADRAO_MS)
+  const maxima = Math.max(inicial, numeroDoAmbiente('PLOT_COTA_ESPERA_MAXIMA_MS', ESPERA_MAXIMA_PADRAO_MS))
+  return Math.min(inicial * 2 ** Math.max(0, n - 1), maxima)
+}
+
+export function tentativasDeCota(): number {
+  return Math.floor(numeroDoAmbiente('PLOT_COTA_TENTATIVAS', TENTATIVAS_PADRAO))
+}
+
+/** O erro é a cota esgotada de uma CLI (CliCallError 429 de models/cli-model.ts)? */
+export function sinalDeCota(erro: unknown): SinalDeCota | undefined {
+  if (!CliCallError.isInstance(erro) || erro.statusCode !== 429) return undefined
+  const cli = erro.url.startsWith('cli://') ? erro.url.slice('cli://'.length) : erro.url
+  const resetsAt = resetsAtDoJson(erro.data)
+  return { [MARCA_COTA]: true, cli, motivo: erro.message.slice(0, 500), ...(resetsAt === undefined ? {} : { resetsAt }) }
+}
+
+function ehSinal(valor: unknown): valor is SinalDeCota {
+  return typeof valor === 'object' && valor !== null && (valor as Record<string, unknown>)[MARCA_COTA] === true
+}
+
+export async function registrarEsperaDeCota(sessaoId: string, espera: AguardandoCota): Promise<void> {
+  const banco = await prepararTabelaRuns()
+  await banco.execute({
+    sql: `UPDATE plot_runs SET cota_ate = ?, cota_info = ?, atualizado_em = ? WHERE sessao_id = ?`,
+    args: [espera.ate, JSON.stringify(espera), new Date().toISOString(), sessaoId],
+  })
+}
+
+export async function limparEsperaDeCota(sessaoId: string): Promise<void> {
+  const banco = await prepararTabelaRuns()
+  await banco.execute({ sql: `UPDATE plot_runs SET cota_ate = NULL, cota_info = NULL WHERE sessao_id = ? AND cota_ate IS NOT NULL`, args: [sessaoId] })
+}
+
+/**
+ * `step.run(stepId, fn)` de uma chamada paga, que atravessa a cota esgotada: no 429, grava a espera, dorme com
+ * `step.sleepUntil` e repete em `${stepId}:cota-t<n>`. O sucesso da primeira tentativa devolve exatamente o que
+ * `step.run(stepId, fn)` devolveria (o estado memorizado de runs antigas continua valendo).
+ */
+export async function passoPago<T>(args: {
+  step: StepComEspera
+  stepId: string
+  sessaoId: string
+  fn: () => Promise<T>
+  contarPasso?: () => void
+}): Promise<T> {
+  const { step, stepId, sessaoId, fn, contarPasso } = args
+  const limite = tentativasDeCota()
+  for (let tentativa = 0; ; tentativa++) {
+    const id = tentativa === 0 ? stepId : `${stepId}:cota-t${tentativa}`
+    if (tentativa > 0) contarPasso?.()
+    const resultado = await step.run(id, async (): Promise<T | SinalDeCota> => {
+      try {
+        return await fn()
+      } catch (erro) {
+        const sinal = sinalDeCota(erro)
+        if (sinal) return sinal
+        throw erro
+      }
+    })
+    if (!ehSinal(resultado)) {
+      if (tentativa > 0) {
+        contarPasso?.()
+        await step.run(`${stepId}:cota-fim`, () => limparEsperaDeCota(sessaoId))
+      }
+      return resultado as T
+    }
+    if (tentativa >= limite) {
+      contarPasso?.()
+      await step.run(`${stepId}:cota-desistiu`, () => limparEsperaDeCota(sessaoId))
+      throw new Error(
+        `Cota da CLI ${resultado.cli} esgotada (HTTP 429) depois de ${limite} espera(s) em ${stepId}: ${resultado.motivo}. A run fica retomável.`,
+      )
+    }
+    const proxima = tentativa + 1
+    contarPasso?.()
+    const ate = await step.run(`${stepId}:cota-t${proxima}:marcar`, async () => {
+      const agora = new Date()
+      const reinicio = reinicioDaCota({ resetsAt: resultado.resetsAt, texto: resultado.motivo }, agora)
+      const espera: AguardandoCota = {
+        cli: resultado.cli,
+        motivo: resultado.motivo,
+        ate: new Date(reinicio ? reinicio.instante.getTime() + MARGEM_DA_COTA_MS : agora.getTime() + esperaDeCotaMs(proxima)).toISOString(),
+        tentativa: proxima,
+        desde: agora.toISOString(),
+        origem: reinicio?.origem ?? 'backoff',
+      }
+      await registrarEsperaDeCota(sessaoId, espera)
+      return espera.ate
+    })
+    contarPasso?.()
+    await step.sleepUntil(`${stepId}:cota-t${proxima}:esperar`, new Date(ate))
+  }
+}
