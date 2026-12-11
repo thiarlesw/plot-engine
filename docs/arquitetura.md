@@ -68,13 +68,16 @@ revisão de ato e no segundo leitor).
 
 Três mecanismos distintos, não confundir:
 
-1. **Cota esgotada (429).** A run não falha: ela dorme com `step.sleep`
+1. **Cota esgotada (429).** A run não falha: ela dorme com `step.waitForEvent`
    no Inngest. Se a CLI informa quando a cota volta (`resetsAt` ou texto
    tipo `resets 6:50am (America/Sao_Paulo)`), acorda nessa hora + 2 min;
    senão, backoff de 15 min dobrando até 2 h (horário no passado ou a mais
    de 8 dias cai no backoff). Cada espera conta como uma tentativa, até 24
    (`PLOT_COTA_TENTATIVAS`). O fim da espera fica em `aguardandoCota` nas
-   rotas GET, com a origem (`resetsAt`, `texto` ou `backoff`).
+   rotas GET, com a origem (`resetsAt`, `texto` ou `backoff`). Se a cota
+   voltar antes da hora prevista, `POST /plot/cota/liberar` com
+   `{"cli":"claude"}` (o padrão) acorda as runs na hora, sem cancelar
+   nada, e responde 202 com `runsAguardando`.
 2. **Desligamento do motor.** Ao receber SIGTERM/SIGINT, o motor fecha a
    conexão do Inngest, aborta as chamadas em curso com um erro próprio e
    o middleware de repetição faz esse step terminar como retentável: o

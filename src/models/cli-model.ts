@@ -364,7 +364,7 @@ function runChild(
     })
     child.once('close', (code, signal) => finish({ stdout, stderr, code, signal }))
     // A CLI saiu mas um processo neto (shell, servidor de ferramenta) herdou o stdout e o mantém aberto: o 'close' não
-    // chega nunca e o passo fica preso com o trabalho pronto (P19 do beta, 10/12/2026: rascunho gravado às 18:40, passo
+    // chega nunca e o passo fica preso com o trabalho pronto (capítulo do beta de um livro real, 10/12/2026: rascunho gravado às 18:40, passo
     // parado por horas). Depois da saída, um prazo curto para o resto da saída chegar; passado ele, o grupo da CLI é
     // encerrado e a chamada termina com o que veio.
     child.once('exit', (code, signal) => {
