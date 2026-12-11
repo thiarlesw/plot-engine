@@ -12,6 +12,7 @@ import { criarProtecaoDeOrigem } from '../rotas/protecao-de-origem'
 import { prepararTabelaRuns } from './ciclo-estado'
 import { INNGEST_APP_ID, INNGEST_SIGNING_KEY, PORTA_APP, URL_INNGEST } from './cliente'
 import { estadoDaConexaoInngest } from './conexao'
+import { EVENTO_COTA_LIBERADA } from './espera-de-cota'
 import { EVENTOS, inngest } from './funcoes'
 import { validarPastaDeDadosDeProva } from './guarda-dados'
 import type { PayloadLivro } from './livro'
@@ -516,6 +517,49 @@ export function criarAppHono() {
 
   // Consumo real (tokens, cache e custo) de cada chamada paga do livro, somado por capítulo e por papel (consumo.ts).
   app.get('/plot/livros/:livro/consumo', async (c) => c.json(await consumoDoLivro(c.req.param('livro'))))
+
+  // Acorda na hora as runs que esperam a cota de uma CLI (espera-de-cota.ts: `step.waitForEvent` do evento
+  // `plot/cota.liberada`). Sem corpo, vale `claude`. Quem espera continua esperando até a hora prevista se ninguém chamar.
+  app.post('/plot/cota/liberar', async (c) => {
+    const texto = await c.req.text()
+    let corpo: unknown = {}
+    if (texto.trim()) {
+      try {
+        corpo = JSON.parse(texto)
+      } catch {
+        return c.json({ aceita: false, mensagem: 'O corpo precisa ser um JSON válido, por exemplo {"cli":"claude"}.' }, 400)
+      }
+    }
+    const entrada = z.object({ cli: z.string().trim().min(1).default('claude') }).safeParse(corpo)
+    if (!entrada.success) return c.json({ aceita: false, mensagem: 'Corpo inválido: use {"cli":"claude"}.' }, 400)
+    const { cli } = entrada.data
+    const banco = await prepararTabelaRuns()
+    const aguardando = await banco.execute({
+      sql: `SELECT cota_info FROM plot_runs WHERE cota_ate IS NOT NULL AND estado = 'em_execucao'`,
+      args: [],
+    })
+    const runsAguardando = aguardando.rows.filter((linha) => {
+      try {
+        return (JSON.parse(String(linha.cota_info)) as { cli?: string }).cli === cli
+      } catch {
+        return false
+      }
+    }).length
+    try {
+      await inngest.send({ name: EVENTO_COTA_LIBERADA, data: { cli } })
+    } catch (erro) {
+      return c.json({ aceita: false, mensagem: `Falha ao enviar o evento ao Inngest: ${erro instanceof Error ? erro.message : String(erro)}` }, 502)
+    }
+    return c.json(
+      {
+        aceita: true,
+        cli,
+        runsAguardando,
+        mensagem: `Evento ${EVENTO_COTA_LIBERADA} enviado para ${cli}; ${runsAguardando} run(s) estavam aguardando a cota.`,
+      },
+      202,
+    )
+  })
 
   app.post('/plot/livros/:livro/pausar', async (c) => {
     const livro = c.req.param('livro')

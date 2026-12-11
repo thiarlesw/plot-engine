@@ -74,8 +74,8 @@ async function rodar(saida: { stdout?: string; stderr?: string; code: number }) 
       if (!memo.has(id)) memo.set(id, await fn())
       return memo.get(id) as never
     },
-    sleepUntil: async (_id, t) => {
-      dormiu.push(new Date(t))
+    waitForEvent: async (_id, opts) => {
+      dormiu.push(new Date(opts.timeout))
       const l = await banco.execute({ sql: 'SELECT cota_info FROM plot_runs WHERE sessao_id = ?', args: ['sessao-env'] })
       info = JSON.parse(String(l.rows[0]?.cota_info))
     },

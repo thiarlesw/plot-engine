@@ -541,7 +541,7 @@ function sufixoEscrita(reescritas: number): string {
 
 type StepTools = {
   run: <T>(id: string, fn: () => Promise<T> | T) => Promise<T>
-  sleepUntil: (id: string, time: Date | string) => Promise<unknown>
+  waitForEvent: (id: string, opts: { event: string; timeout: Date | string | number; if?: string }) => Promise<unknown>
   sendEvent: (id: string, payload: { name: string; data: Record<string, unknown> }) => Promise<unknown>
 }
 

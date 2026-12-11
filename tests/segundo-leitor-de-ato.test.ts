@@ -61,7 +61,7 @@ async function rodarAto(raiz: string, roteiro: Roteiro, ato = 'ato1') {
   const ids: string[] = []
   const step = {
     run: async <T>(id: string, fn: () => Promise<T> | T) => (ids.push(id), fn()),
-    sleepUntil: async () => undefined,
+    waitForEvent: async () => null,
     sendEvent: async () => ({ ids: [] }),
   }
   let fn: ((ctx: unknown) => Promise<unknown>) | undefined

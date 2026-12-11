@@ -1,11 +1,15 @@
 // Cota esgotada (HTTP 429) dentro da run, com o mecanismo nativo do Inngest (REVISAO-INNGEST.md, item 3).
 //
-// O step pago captura o 429 e devolve um sinal em vez de lançar; fora do step, a run grava até quando espera e dorme
-// com `step.sleepUntil`, que "do not use a slot while they wait" (flow-control/concurrency), e repete a chamada num step
-// de id novo. Nada aqui é vigia próprio: o relógio é o do Inngest, e o SQLite só guarda o que o painel do motor mostra
-// (`plot_runs.cota_ate`/`cota_info`). Por que não `RetryAfterError`: as tentativas por step existem só para o desligamento
-// do motor (inngest/repeticao.ts); todo outro erro de step é definitivo, para ninguém repetir às cegas uma chamada paga.
-// O sleep também não gasta tentativa nem ocupa vaga.
+// O step pago captura o 429 e devolve um sinal em vez de lançar; fora do step, a run grava até quando espera e espera com
+// `step.waitForEvent` (evento `plot/cota.liberada` da mesma CLI, com timeout até a hora prevista), e repete a chamada num
+// step de id novo. A doc do Inngest (flow-control/concurrency) diz que `step.sleep()`, `step.sleepUntil()`,
+// `step.waitForEvent()` e `step.invoke()` "do not use a slot while they wait", então a espera não ocupa vaga de
+// concorrência. Por que não `step.sleepUntil`: um sleep não acorda antes da hora, e em 11/12/2026 a cota voltou e a run
+// dormiu mais 45 minutos; o evento (POST /plot/cota/liberar) acorda a run na hora, e o timeout mantém o comportamento
+// antigo se ninguém mandar nada. Nada aqui é vigia próprio: o relógio é o do Inngest, e o SQLite só guarda o que o painel
+// do motor mostra (`plot_runs.cota_ate`/`cota_info`). Por que não `RetryAfterError`: as tentativas por step existem só
+// para o desligamento do motor (inngest/repeticao.ts); todo outro erro de step é definitivo, para ninguém repetir às cegas
+// uma chamada paga. A espera também não gasta tentativa de step.
 //
 // 401/403 não passam por aqui: a CLI marca a conta em `plot_indisponibilidade` (models/indisponibilidade.ts) e o erro
 // segue, porque conta recusada não se resolve com o tempo. Só o 429 espera.
@@ -47,9 +51,12 @@ export type AguardandoCota = {
   bruto?: BrutoDaCota
 }
 
+/** Evento que acorda as runs que esperam a cota de uma CLI (`data.cli`). */
+export const EVENTO_COTA_LIBERADA = 'plot/cota.liberada'
+
 export type StepComEspera = {
   run: <T>(id: string, fn: () => Promise<T> | T) => Promise<T>
-  sleepUntil: (id: string, time: Date | string) => Promise<unknown>
+  waitForEvent: (id: string, opts: { event: string; timeout: Date | string | number; if?: string }) => Promise<unknown>
 }
 
 const ESPERA_INICIAL_PADRAO_MS = 15 * 60_000
@@ -131,8 +138,8 @@ export async function limparEsperaDeCota(sessaoId: string): Promise<void> {
 }
 
 /**
- * `step.run(stepId, fn)` de uma chamada paga, que atravessa a cota esgotada: no 429, grava a espera, dorme com
- * `step.sleepUntil` e repete em `${stepId}:cota-t<n>`. O sucesso da primeira tentativa devolve exatamente o que
+ * `step.run(stepId, fn)` de uma chamada paga, que atravessa a cota esgotada: no 429, grava a espera, aguarda com
+ * `step.waitForEvent` (evento ou hora prevista, o que vier primeiro) e repete em `${stepId}:cota-t<n>`. O sucesso da primeira tentativa devolve exatamente o que
  * `step.run(stepId, fn)` devolveria (o estado memorizado de runs antigas continua valendo).
  */
 export async function passoPago<T>(args: {
@@ -188,6 +195,12 @@ export async function passoPago<T>(args: {
       return espera.ate
     })
     contarPasso?.()
-    await step.sleepUntil(`${stepId}:cota-t${proxima}:esperar`, new Date(ate))
+    // Id novo (`:aguardar`, não o antigo `:esperar` do sleepUntil): runs que já dormem no código antigo não se confundem.
+    // Chegando o evento ou vencendo o timeout (`null`), segue igual: tenta a chamada de novo e conta a tentativa.
+    await step.waitForEvent(`${stepId}:cota-t${proxima}:aguardar`, {
+      event: EVENTO_COTA_LIBERADA,
+      timeout: new Date(ate),
+      if: `async.data.cli == ${JSON.stringify(resultado.cli)}`,
+    })
   }
 }

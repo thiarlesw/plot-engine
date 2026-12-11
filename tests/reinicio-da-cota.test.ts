@@ -26,7 +26,7 @@ function erroDeCota(mensagem: string, data?: unknown): CliCallError {
   return new CliCallError({ cli: 'claude', message: mensagem, url: 'cli://claude', statusCode: 429, responseBody: mensagem, data })
 }
 
-/** Step falso: executa o `run`, memoriza por id (como o Inngest) e anota os `sleepUntil`. */
+/** Step falso: executa o `run`, memoriza por id (como o Inngest) e anota os `waitForEvent` (campo `dormiu`: o tempo-limite de cada espera). */
 function stepFalso() {
   const memo = new Map<string, unknown>()
   const dormiu: Array<{ id: string; ate: Date }> = []
@@ -35,8 +35,9 @@ function stepFalso() {
       if (!memo.has(id)) memo.set(id, await fn())
       return memo.get(id) as never
     },
-    sleepUntil: async (id, time) => {
-      dormiu.push({ id, ate: new Date(time) })
+    waitForEvent: async (id, opts) => {
+      dormiu.push({ id, ate: new Date(opts.timeout) })
+      return null
     },
   }
   return { step, dormiu }
@@ -117,7 +118,7 @@ describe('espera de cota até o horário informado pela CLI', () => {
     await passoPago({
       step: {
         run: step.run,
-        sleepUntil: async () => {
+        waitForEvent: async () => {
           const l = await banco.execute({ sql: 'SELECT cota_ate, cota_info FROM plot_runs WHERE sessao_id = ?', args: ['sessao-gravada'] })
           visto = l.rows[0]
         },
@@ -171,11 +172,64 @@ describe('espera de cota até o horário informado pela CLI', () => {
         },
       }),
     ).rejects.toThrow(/depois de 2 espera/)
-    expect(dormiu.map((d) => d.id)).toEqual(['escreve:cota-t1:esperar', 'escreve:cota-t2:esperar'])
+    expect(dormiu.map((d) => d.id)).toEqual(['escreve:cota-t1:aguardar', 'escreve:cota-t2:aguardar'])
   })
 
   it('reinicioDaCota: sem fonte, devolve undefined', () => {
     expect(reinicioDaCota({}, AGORA)).toBeUndefined()
     expect(reinicioDaCota({ texto: 'nada aqui' }, AGORA)).toBeUndefined()
+  })
+})
+
+describe('espera de cota por evento (step.waitForEvent)', () => {
+  /** Step falso cujo waitForEvent registra as opções e devolve o que o teste mandar (evento ou null de timeout). */
+  function stepComEvento(retorno: unknown) {
+    const memo = new Map<string, unknown>()
+    const esperas: Array<{ id: string; opts: { event: string; timeout: Date | string | number; if?: string } }> = []
+    const step: StepComEspera = {
+      run: async (id, fn) => {
+        if (!memo.has(id)) memo.set(id, await fn())
+        return memo.get(id) as never
+      },
+      waitForEvent: async (id, opts) => {
+        esperas.push({ id, opts })
+        return retorno
+      },
+    }
+    return { step, esperas }
+  }
+
+  async function rodarCom(retorno: unknown) {
+    const { step, esperas } = stepComEvento(retorno)
+    let chamadas = 0
+    const resultado = await passoPago({
+      step,
+      stepId: 'escreve',
+      sessaoId: 'sessao-evento',
+      fn: async () => {
+        if (chamadas++ === 0) throw erroDeCota("You've hit your 5-hour limit · resets 4:10pm (America/Sao_Paulo)")
+        return 'ok'
+      },
+    })
+    return { resultado, chamadas, esperas }
+  }
+
+  it('evento antes do timeout: repete a chamada, com o id novo, o evento certo e o filtro da CLI', async () => {
+    const { resultado, chamadas, esperas } = await rodarCom({ name: 'plot/cota.liberada', data: { cli: 'claude' } })
+    expect(resultado).toBe('ok')
+    expect(chamadas).toBe(2)
+    expect(esperas).toHaveLength(1)
+    expect(esperas[0].id).toBe('escreve:cota-t1:aguardar')
+    expect(esperas[0].id).not.toMatch(/:esperar$/)
+    expect(esperas[0].opts.event).toBe('plot/cota.liberada')
+    expect(esperas[0].opts.if).toBe('async.data.cli == "claude"')
+    expect(new Date(esperas[0].opts.timeout).toISOString()).toBe('2026-12-10T19:12:00.000Z')
+  })
+
+  it('timeout vencido (null): segue igual, repete a chamada', async () => {
+    const { resultado, chamadas, esperas } = await rodarCom(null)
+    expect(resultado).toBe('ok')
+    expect(chamadas).toBe(2)
+    expect(esperas.map((e) => e.id)).toEqual(['escreve:cota-t1:aguardar'])
   })
 })
