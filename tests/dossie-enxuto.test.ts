@@ -10,18 +10,18 @@ const aceitos: CapituloAceito[] = [
     continuity: {
       summary: 'Remi embarca e conhece Mendes.',
       facts: [
-        { id: 'F-P01-1', status: 'active', statement: 'Mendes guarda a chave do freezer.', quote: 'guardou a chave', kind: 'objeto' },
+        { id: 'F-P01-1', status: 'active', statement: 'Mendes guarda a chave do farol.', quote: 'guardou a chave', kind: 'objeto' },
         { id: 'F-P01-2', status: 'active', statement: 'O navio saiu da Ilha das Cobras.', quote: 'Ilha das Cobras', kind: 'mundo' },
       ],
-      openThreads: [{ id: 'T-P01-1', status: 'open', description: 'Quem sabotou o freezer.', evidence: 'plugue no chão' }],
-      commitments: [{ id: 'A-P01-1', quem: 'Sílvia', oque: 'abrir o freezer', quando: 'de manhã', onde: 'laboratório', quote: 'qualquer hora', status: 'open' }],
+      openThreads: [{ id: 'T-P01-1', status: 'open', description: 'Quem apagou o farol.', evidence: 'lâmpada solta' }],
+      commitments: [{ id: 'A-P01-1', quem: 'Irene', oque: 'acender o farol', quando: 'de manhã', onde: 'torre', quote: 'qualquer hora', status: 'open' }],
     },
   },
   {
     chapterId: 'P02',
     order: 2,
     continuity: {
-      summary: 'Chegada à ilha Livingston.',
+      summary: 'Chegada à ilha Corvo.',
       facts: [],
       openThreads: [],
       revelacoes: [{ factId: 'F-P01-1', quem: ['Leal'], quote: 'Leal viu a chave' }],
@@ -67,10 +67,10 @@ describe('dossiê enxuto sem perda de qualidade', () => {
     expect(compacta.length).toBeLessThan(JSON.stringify(proj, null, 2).length)
     expect(compacta).toContain('## Resumos')
     expect(compacta).toContain('P01: Remi embarca e conhece Mendes.')
-    expect(compacta).toContain('F-P01-1 (P01) [sabem: Leal (P02)]: Mendes guarda a chave do freezer.')
+    expect(compacta).toContain('F-P01-1 (P01) [sabem: Leal (P02)]: Mendes guarda a chave do farol.')
     expect(compacta).toContain('F-P01-2 (P01): O navio saiu da Ilha das Cobras.')
-    expect(compacta).toContain('T-P01-1 [open, P01]: Quem sabotou o freezer.')
-    expect(compacta).toContain('A-P01-1 (P01, open): Sílvia — abrir o freezer; quando: de manhã; onde: laboratório')
+    expect(compacta).toContain('T-P01-1 [open, P01]: Quem apagou o farol.')
+    expect(compacta).toContain('A-P01-1 (P01, open): Irene — acender o farol; quando: de manhã; onde: torre')
   })
 
   it('dividirSecoesDoDossie reconhece as seções de topo e dossieParaRevisor preserva resumos + IDs citados + VOZ/CANON/Memória', () => {

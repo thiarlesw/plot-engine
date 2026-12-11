@@ -96,7 +96,7 @@ describe('quem sabe o quê (revelações, porte do Bun)', () => {
     const p2: CapituloAceito = {
       chapterId: 'P02',
       order: 2,
-      continuity: delta({ revelacoes: [{ factId: 'F-missao', quem: ['Marta'], quote: 'Marta ouviu.' }] }),
+      continuity: delta({ revelacoes: [{ factId: 'F-missao', quem: ['Odete'], quote: 'Odete ouviu.' }] }),
     }
     const p3: CapituloAceito = {
       chapterId: 'P03',
@@ -107,10 +107,10 @@ describe('quem sabe o quê (revelações, porte do Bun)', () => {
       }),
     }
     const acumulada = acumularContinuidade([base, p2, p3])
-    expect(acumulada.facts.find((f) => f.id === 'F-missao')?.sabem).toEqual([{ quem: ['Marta'], desde: 'P02', quote: 'Marta ouviu.' }])
+    expect(acumulada.facts.find((f) => f.id === 'F-missao')?.sabem).toEqual([{ quem: ['Odete'], desde: 'P02', quote: 'Odete ouviu.' }])
     expect(acumulada.facts.find((f) => f.id === 'F-hospital')?.sabem).toEqual([{ quem: ['Leal'], desde: 'P03', quote: 'Leal viu.' }])
     const projecao = projetarContinuidade([base, p2, p3], 4)
-    expect(projecao.facts.find((f) => f.id === 'F-missao')).toMatchObject({ sabem: [{ quem: ['Marta'], desde: 'P02' }] })
+    expect(projecao.facts.find((f) => f.id === 'F-missao')).toMatchObject({ sabem: [{ quem: ['Odete'], desde: 'P02' }] })
   })
 
   it('recusa revelação de fato inexistente ou substituído no mesmo capítulo', () => {

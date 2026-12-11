@@ -18,7 +18,7 @@ describe('separação do frontmatter da Camada Zero', () => {
       '',
       'Ele abriu a porta antes de o corredor esfriar.',
       '',
-      '— Chegou cedo — disse Marta.',
+      '— Chegou cedo — disse Odete.',
     ].join('\n')
 
     const { prosa, camadaZero } = separarCamadaZero(entrada)
@@ -36,7 +36,7 @@ describe('separação do frontmatter da Camada Zero', () => {
         '',
       ].join('\n'),
     )
-    expect(prosa).toBe('Ele abriu a porta antes de o corredor esfriar.\n\n— Chegou cedo — disse Marta.')
+    expect(prosa).toBe('Ele abriu a porta antes de o corredor esfriar.\n\n— Chegou cedo — disse Odete.')
     expect(conferirBaseFormal(prosa)).toEqual([])
     expect(contarPalavras(prosa)).toBe(15)
   })

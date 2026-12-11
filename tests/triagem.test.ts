@@ -48,7 +48,7 @@ describe('peneira determinística anti-IA e repetição', () => {
     const texto = [
       'A goteira do ar-condicionado pingava na sala.',
       'Parei pra respirar. O ronco do ar-condicionado enchia o silêncio e os bipes subiam.',
-      'O ar-condicionado gelava demais e o freezer deu um zumbido forte.',
+      'O ar-condicionado gelava demais e a geladeira deu um zumbido forte.',
       'Não era exatamente medo, era alívio frio.',
       'Talvez fosse quase meio tarde quando ela pegou na maçaneta.',
       '— Entra, disse ele, sem tirar o olho do papel. — Fecha a porta.',
